@@ -141,6 +141,23 @@ function applyNaturalSize(svg: string): string {
   return svg.replace(rootTag, withWidth)
 }
 
+// Mermaid draws most labels as HTML inside <foreignObject>. Without these tags, and the
+// integration point that lets HTML live there, DOMPurify strips the label markup: line
+// breaks disappear, along with any text after them. Only text-formatting tags are allowed.
+const LABEL_HTML_TAGS = ['div', 'span', 'p', 'br', 'strong', 'em', 'b', 'i', 'code']
+
+export function sanitizeDiagramSvg(DOMPurify: DOMPurifyModule, svg: string): string {
+  const clean = DOMPurify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_TAGS: ['style', 'foreignObject', ...LABEL_HTML_TAGS],
+    ADD_ATTR: ['target'],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
+  })
+  // DOMPurify serializes as HTML, but exporters load the SVG as an image, which is parsed
+  // as XML: void tags must self-close and &nbsp; is not a defined entity.
+  return clean.replace(/<br([^>]*?)\/?>/g, '<br$1/>').replace(/&nbsp;/g, '&#160;')
+}
+
 // Render Mermaid source to a sanitized SVG string. Never throws — invalid syntax or a
 // render failure comes back as { svg: '', error: '<message>' } so every call site can show
 // an inline error state instead of crashing the note.
@@ -165,11 +182,7 @@ export function renderMermaid(source: string): Promise<RenderResult> {
     if (!parseOk) return { svg: '', error: 'This diagram has invalid Mermaid syntax.' }
     try {
       const { svg } = await mermaid.render(`gecko-mmd-${++seq}-${Date.now().toString(36)}`, text)
-      const clean = DOMPurify.sanitize(svg, {
-        USE_PROFILES: { svg: true, svgFilters: true },
-        ADD_TAGS: ['style', 'foreignObject'],
-        ADD_ATTR: ['target'],
-      })
+      const clean = sanitizeDiagramSvg(DOMPurify, svg)
       return { svg: applyNaturalSize(clean), error: null }
     } catch (e) {
       return { svg: '', error: e instanceof Error ? e.message : 'Failed to render this diagram.' }
